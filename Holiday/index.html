@@ -80,6 +80,8 @@
   .hbar .left{display:flex;align-items:center;gap:1.2vw}
   .hbar .code{font-weight:800;font-size:clamp(14px,1.6vw,28px);background:rgba(255,255,255,.08);border:1px solid var(--line);padding:.4em .9em;border-radius:999px}
   .hbar .code b{color:var(--gold);letter-spacing:.12em}
+  .hbar .right{display:flex;align-items:center;gap:1vw}
+  .sndbtn{appearance:none;border:1px solid var(--line);background:rgba(255,255,255,.06);color:var(--snow);border-radius:999px;font-size:clamp(14px,1.4vw,24px);padding:.25em .6em;cursor:pointer}
   .hbar .count{font-size:clamp(14px,1.4vw,24px);color:var(--muted)}
   .hmain{flex:1;display:flex;align-items:center;justify-content:center;min-height:0}
   .hfoot{display:flex;gap:12px;justify-content:center;align-items:center;flex-wrap:wrap;padding-top:1.5vh}
@@ -91,6 +93,9 @@
   .rules{font-size:clamp(16px,1.6vw,30px);line-height:1.5;margin:0;padding:0;list-style:none}
   .rules li{margin:.35em 0}
   .rules b{color:var(--gold)}
+  .rules .tiers{display:flex;flex-wrap:wrap;gap:.5em;margin:.2em 0 .6em 1.6em}
+  .rules .tiers span{background:rgba(255,255,255,.08);border:1px solid var(--line);border-radius:999px;padding:.15em .7em;font-size:.85em}
+  .pct{font-size:.62em;color:var(--muted);font-weight:600;margin-left:.4em}
   .qrbox{background:#fff;border-radius:24px;padding:1.4vw;width:min(30vw,52vh);margin:0 auto}
   .qrbox svg{width:100%;height:auto;display:block}
   .joincode{text-align:center;margin-top:1.4vh;font-size:clamp(16px,1.6vw,30px)}
@@ -215,6 +220,14 @@
     const cents = Math.round(v * 100) % 100 !== 0;
     return v.toLocaleString('en-US', {style:'currency', currency:'USD', minimumFractionDigits: cents ? 2 : 0, maximumFractionDigits: 2});
   };
+  // How far a guess is from the price, e.g. "8% under" / "12% over"
+  const pctOff = (guess, price) => {
+    guess = Number(guess); price = Number(price);
+    if (!(price > 0) || isNaN(guess) || guess === price) return '';
+    const p = Math.abs(price - guess) / price * 100;
+    const txt = p.toFixed(1).replace(/\.0$/, '');   // one decimal, so tier edges are clear
+    return txt + '% ' + (guess > price ? 'over' : 'under');
+  };
   const parseMoney = s => {
     const raw = String(s || '').replace(/[$,\s]/g, '');
     if (!raw || !/^\d*\.?\d{0,2}$/.test(raw)) return null;
@@ -291,11 +304,112 @@
   }
 
   // =====================================================================
+  //                          SOUND EFFECTS (host screen only)
+  // Generated live with the Web Audio API: no audio files, nothing to license.
+  // =====================================================================
+  const SFX = (() => {
+    let ctx = null, master = null;
+    let muted = LS.get('cwgo_muted') === true;
+    function ac(){
+      if (!ctx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return null;
+        ctx = new AC();
+        master = ctx.createGain(); master.gain.value = 0.55; master.connect(ctx.destination);
+      }
+      if (ctx.state === 'suspended') { try { ctx.resume(); } catch(e){} }
+      return ctx;
+    }
+    function ready(){ const c = ac(); return (c && !muted && c.state === 'running') ? c : null; }
+    // One note: frequency, start offset (s), length (s), options
+    function tone(freq, at, dur, o){
+      const c = ready(); if (!c) return;
+      o = o || {};
+      const t0 = c.currentTime + at;
+      const osc = c.createOscillator(), g = c.createGain();
+      osc.type = o.type || 'sine';
+      osc.frequency.setValueAtTime(freq, t0);
+      if (o.slideTo) osc.frequency.exponentialRampToValueAtTime(o.slideTo, t0 + dur);
+      if (o.vibrato) {
+        const lfo = c.createOscillator(), lg = c.createGain();
+        lfo.frequency.value = o.vibrato; lg.gain.value = freq * 0.03;
+        lfo.connect(lg); lg.connect(osc.frequency); lfo.start(t0); lfo.stop(t0 + dur + .05);
+      }
+      let node = osc;
+      if (o.lowpass) { const f = c.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = o.lowpass; osc.connect(f); node = f; }
+      const vol = o.vol || 0.25, atk = o.attack || 0.008;
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.exponentialRampToValueAtTime(vol, t0 + atk);
+      if (o.hold) g.gain.setValueAtTime(vol, t0 + Math.max(atk, dur - o.hold));
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+      node.connect(g); g.connect(master);
+      osc.start(t0); osc.stop(t0 + dur + .05);
+    }
+    // Short filtered noise burst (clicks, sleigh bells)
+    function noise(at, dur, vol, freq, q){
+      const c = ready(); if (!c) return;
+      const t0 = c.currentTime + at, len = Math.max(1, Math.floor(c.sampleRate * dur));
+      const buf = c.createBuffer(1, len, c.sampleRate), d = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+      const src = c.createBufferSource(); src.buffer = buf;
+      const f = c.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = freq; f.Q.value = q || 1;
+      const g = c.createGain();
+      g.gain.setValueAtTime(vol, t0); g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+      src.connect(f); f.connect(g); g.connect(master); src.start(t0); src.stop(t0 + dur + .02);
+    }
+    function bell(freq, at, dur, vol){
+      tone(freq, at, dur, {vol: vol || .22, attack: .004});
+      tone(freq * 2.76, at, dur * .45, {vol: (vol || .22) * .35, attack: .004});
+      tone(freq * 5.4, at, dur * .2, {vol: (vol || .22) * .15, attack: .004});
+    }
+    function brass(freq, at, dur, vol){
+      tone(freq, at, dur, {type: 'sawtooth', vol: vol || .12, attack: .03, lowpass: 2200, hold: dur * .5});
+      tone(freq * 1.005, at, dur, {type: 'square', vol: (vol || .12) * .4, attack: .03, lowpass: 1600, hold: dur * .5});
+    }
+    function sleighBells(at, count){
+      for (let i = 0; i < count; i++) {
+        const t = at + i * 0.13 + (i % 2 ? 0.02 : 0);
+        noise(t, 0.09, 0.35, 7500, 3); noise(t + 0.01, 0.07, 0.2, 10500, 4);
+      }
+    }
+    const C5 = 523.25, E5 = 659.25, G5 = 783.99, C6 = 1046.5, G4 = 392, E6 = 1318.5, G6 = 1568;
+    return {
+      unlock(){ ac(); },
+      get muted(){ return muted; },
+      toggle(){ muted = !muted; LS.set('cwgo_muted', muted); if (!muted) { ac(); setTimeout(() => this.join(), 60); } },
+      join(){ tone(660, 0, .13, {type: 'triangle', vol: .22, slideTo: 1320}); },
+      question(){ [C5, E5, G5, C6].forEach((f, i) => bell(f, i * .1, 1.2, .2)); },
+      guess(){ tone(1250, 0, .07, {vol: .12}); tone(1870, .045, .06, {vol: .08}); },
+      lock(){ tone(170, 0, .22, {type: 'square', vol: .18, slideTo: 80, lowpass: 900}); noise(0, .07, .5, 2200, 1.5); },
+      tick(){ noise(0, .018, .25, 3500, 6); },
+      tada(){
+        brass(G4, 0, .14); brass(C5, .14, .14); brass(E5, .28, .14);
+        [C5, E5, G5, C6].forEach(f => brass(f, .44, .9, .09));
+        bell(C6, .44, 1.4, .12);
+      },
+      exact(){ [C6, E6, G6, C6 * 2, G6, C6 * 2].forEach((f, i) => bell(f, .9 + i * .07, .6, .12)); },
+      wahwah(){
+        const n = [311.13, 293.66, 277.18, 261.63];
+        n.forEach((f, i) => tone(f, i * .42, i === 3 ? 1.3 : .4,
+          {type: 'sawtooth', vol: .16, attack: .04, lowpass: 1100, vibrato: i === 3 ? 6 : 0, hold: .15}));
+      },
+      finale(){
+        this.tada();
+        sleighBells(1.2, 14);
+        [C6, G5, E5, G5, C6, E6].forEach((f, i) => bell(f, 1.3 + i * .22, 1, .14));
+      }
+    };
+  })();
+  // Browsers only allow sound after the host clicks or presses a key once
+  ['pointerdown', 'keydown'].forEach(t => document.addEventListener(t, () => { if (IS_HOST) SFX.unlock(); }, {capture: true}));
+
+  // =====================================================================
   //                               HOST
   // =====================================================================
   let host = LS.get('cwgo_host');        // {code, pin}
   let hstate = null, hview = 'main', hLastKey = '', hTimer = null, busy = false;
-  let revealedKey = null;                // which item's count-up already ran
+  let revealedKey = null;
+  let hPrev = null;                      // last state seen, to trigger sounds on changes                // which item's count-up already ran
 
   function joinLink(code){
     let l = location.origin + location.pathname + '?c=' + encodeURIComponent(code);
@@ -416,6 +530,7 @@
     if (key === hLastKey) return;
     hLastKey = key;
     document.body.className = '';
+    hostSounds(s);
 
     const isLast = s.item_no >= s.total_items;
     let main = '', foot = '';
@@ -433,9 +548,10 @@
             <h1 class="title-font">${esc(GAME_NAME)}</h1>
             <ul class="rules">
               <li>🎁 Guess the price of each item on your phone.</li>
-              <li>🎯 Closest <b>without going over</b> wins: <b>100</b> · <b>60</b> · <b>30</b> points.</li>
-              <li>💯 Nail it to the penny: <b>+100 bonus</b>.</li>
-              <li>🚫 Go over and you get nothing.</li>
+              <li>🎯 The closer you get <b>without going over</b>, the more you score:</li>
+              <li class="tiers"><span>within 5% <b>100</b></span><span>10% <b>75</b></span><span>20% <b>50</b></span><span>35% <b>25</b></span><span>50% <b>10</b></span></li>
+              <li>💯 Nail it to the penny: <b>+50 bonus</b>.</li>
+              <li>🚫 Go over by even a penny: <b>0</b>.</li>
             </ul>
             <div class="chips">${(s.player_names || []).map(n => `<span class="chip">${esc(n)}</span>`).join('') || '<span class="muted">Waiting for players to join…</span>'}</div>
           </div>
@@ -483,7 +599,7 @@
             ${rows.length ? `<table class="rt">${shown.map(r => `
               <tr class="${r.over ? 'over' : (r.points > 0 ? 'win' : '')}">
                 <td>${esc(r.name)}</td>
-                <td class="r">${money(r.guess)}</td>
+                <td class="r">${money(r.guess)}<span class="pct">${esc(pctOff(r.guess, it.price))}</span></td>
                 <td class="r">${r.over ? '<span class="tag">OVER</span>' : (r.exact ? '<span class="tag exact">EXACT!</span> ' : '') + `<span class="pts">${r.points ? '+' + r.points : '0'}</span>`}</td>
               </tr>`).join('')}</table>${hidden > 0 ? `<div class="muted" style="margin-top:1vh">+${hidden} more</div>` : ''}`
               : '<p class="muted">No guesses this round.</p>'}
@@ -513,10 +629,10 @@
       <div class="host">
         <div class="hbar">
           <div class="left"><span class="brand">${esc(ORG_NAME)}</span><span class="code">Join code <b>${esc(s.code)}</b></span></div>
-          <div class="count">${progress} · ${s.players} players</div>
+          <div class="right"><span class="count">${progress} · ${s.players} players</span><button class="sndbtn" id="snd" title="Sound on/off (M)">${SFX.muted ? '🔇' : '🔊'}</button></div>
         </div>
         <div class="hmain">${main}</div>
-        <div class="hfoot">${foot}${endBtn}<span class="hint">Space = next step</span></div>
+        <div class="hfoot">${foot}${endBtn}<span class="hint">Space = next step · M = sound</span></div>
       </div>`;
 
     app.querySelectorAll('[data-a]').forEach(b => b.onclick = () => {
@@ -526,6 +642,8 @@
       act(a);
     });
     app.querySelectorAll('[data-v]').forEach(b => b.onclick = () => { hview = b.getAttribute('data-v'); hLastKey = ''; hostRender(); });
+    const snd = $('#snd');
+    if (snd) snd.onclick = () => { SFX.toggle(); hLastKey = ''; hostRender(); };
     const copy = $('#copy');
     if (copy) copy.onclick = async () => {
       const link = joinLink(s.code);
@@ -537,17 +655,41 @@
     if (s.phase === 'reveal' && hview === 'main') {
       const rk = s.code + ':' + s.item_no;
       const el = document.getElementById('price');
-      if (el && revealedKey !== rk) { revealedKey = rk; countUp(el, Number(s.item.price)); }
+      if (el && revealedKey !== rk) {
+        revealedKey = rk;
+        const rows = s.round || [];
+        countUp(el, Number(s.item.price), () => {
+          if (rows.length && rows.every(r => r.over)) SFX.wahwah();
+          else { SFX.tada(); if (rows.some(r => r.exact)) SFX.exact(); }
+        });
+      }
     }
   }
 
-  function countUp(el, target){
+  function hostSounds(s){
+    const p = hPrev;
+    hPrev = {code: s.code, phase: s.phase, item_no: s.item_no, guesses: s.guesses, players: s.players};
+    if (!p || p.code !== s.code) return;               // first look after load: stay quiet
+    const sameItem = p.item_no === s.item_no;
+    if (s.phase === 'question' && (p.phase !== 'question' || !sameItem)) SFX.question();
+    else if (s.phase === 'question' && sameItem && s.guesses > p.guesses) SFX.guess();
+    else if (s.phase === 'locked' && p.phase === 'question') SFX.lock();
+    else if (s.phase === 'final' && p.phase !== 'final') SFX.finale();
+    else if (s.phase === 'lobby' && s.players > p.players) SFX.join();
+    // reveal sounds play with the price count-up (see countUp)
+  }
+
+  function countUp(el, target, onDone){
     const dur = 1800, t0 = performance.now();
+    let lastTick = 0;
     const step = now => {
       const p = Math.min(1, (now - t0) / dur);
       const eased = 1 - Math.pow(1 - p, 3);
       el.textContent = p < 1 ? money(Math.floor(target * eased)) : money(target);
-      if (p < 1) requestAnimationFrame(step);
+      if (p < 1) {
+        if (now - lastTick > 75 && p < .92) { lastTick = now; SFX.tick(); }
+        requestAnimationFrame(step);
+      } else if (onDone) onDone();
     };
     requestAnimationFrame(step);
   }
@@ -566,6 +708,8 @@
     if (ev.code === 'Space' || ev.key === 'ArrowRight') {
       ev.preventDefault();
       const a = primaryAction(hstate); if (a) act(a);
+    } else if (ev.key === 'm' || ev.key === 'M') {
+      SFX.toggle(); hLastKey = ''; hostRender();
     } else if (ev.key === 's' || ev.key === 'S') {
       hview = hview === 'board' ? 'main' : 'board'; hLastKey = ''; hostRender();
     }
@@ -598,7 +742,7 @@
       <div class="phone">
         <div class="brand">${esc(ORG_NAME)} Holiday Party</div>
         <h1 class="title-font">${esc(GAME_NAME)}</h1>
-        <p class="muted">Guess the price. Closest without going over wins.</p>
+        <p class="muted">Guess the price. The closer you get without going over, the more points you score.</p>
         <div class="card" style="margin-top:18px">
           ${urlCode ? '' : `<label>Game code</label><input type="text" id="code" maxlength="4" autocapitalize="characters" style="text-transform:uppercase;letter-spacing:.2em">`}
           <label>Your name (as it shows on the big screen)</label>
@@ -684,9 +828,9 @@
     } else if (s.phase === 'reveal') {
       let res = '';
       if (m.guess == null) res = `<div class="result">No guess this round</div>`;
-      else if (Number(m.guess) > Number(it.price)) res = `<div class="result over">Over! 😬</div><p class="muted">You guessed ${money(m.guess)}</p>`;
-      else if (m.points > 0) res = `<div class="result win">+${m.points} points! 🎉</div><p class="muted">You guessed ${money(m.guess)}${Number(m.guess) === Number(it.price) ? ' (exact!)' : ''}</p>`;
-      else res = `<div class="result">Under, but not close enough</div><p class="muted">You guessed ${money(m.guess)}</p>`;
+      else if (Number(m.guess) > Number(it.price)) res = `<div class="result over">Over! 😬</div><p class="muted">You guessed ${money(m.guess)} (${pctOff(m.guess, it.price)})</p>`;
+      else if (m.points > 0) res = `<div class="result win">+${m.points} points! 🎉</div><p class="muted">You guessed ${money(m.guess)} (${Number(m.guess) === Number(it.price) ? 'exact!' : pctOff(m.guess, it.price)})</p>`;
+      else res = `<div class="result">Under, but more than 50% off</div><p class="muted">You guessed ${money(m.guess)} (${pctOff(m.guess, it.price)})</p>`;
       body = `<div class="center" style="margin-top:16px">
         ${itemVisual(it)}
         <div class="item-title">${esc(it.title)}</div>
