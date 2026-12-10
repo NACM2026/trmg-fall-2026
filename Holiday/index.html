@@ -245,9 +245,21 @@
   // Picture card when the item has one, otherwise the item's emoji
   function itemVisual(it){
     const src = picSrc(it && it.image);
-    if (src) return `<div class="pic"><img src="${esc(src)}" alt="${esc(it.title)}"></div>`;
+    if (src) return `<div class="pic" data-emoji="${esc(it.emoji)}"><img src="${esc(src)}" alt="${esc(it.title)}" referrerpolicy="no-referrer"></div>`;
     return `<div class="emoji">${esc(it && it.emoji)}</div>`;
   }
+
+  // If a picture can't load (blocked, offline, moved), show the item's emoji instead
+  document.addEventListener('error', ev => {
+    const img = ev.target;
+    if (!img || img.tagName !== 'IMG') return;
+    const box = img.closest('.pic');
+    if (!box) return;
+    const d = document.createElement('div');
+    d.className = 'emoji';
+    d.textContent = box.getAttribute('data-emoji') || '🎁';
+    box.replaceWith(d);
+  }, true);
 
   // ---------- Supabase connection ----------
   const cleanUrl = u => String(u || '').trim().replace(/\/+$/,'').replace(/\/rest\/v1$/i,'').replace(/\/+$/,'');
